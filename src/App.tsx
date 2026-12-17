@@ -1,744 +1,818 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {ChatWindow} from './components/ChatWindow';
+import {GroupCallOverlay} from './components/GroupCallOverlay';
+import {MessengerSidebar} from './components/MessengerSidebar';
+import {ProfileRoomModal} from './components/ProfileRoomModal';
+import {TopDownloadBanner} from './components/TopDownloadBanner';
+import {WelcomeEntryModal} from './components/WelcomeEntryModal';
 import {
-  ArrowRight,
-  BarChart3,
-  HandCoins,
-  History,
-  Home,
-  Lock,
-  Plus,
-  TrendingUp,
-  Wallet as WalletIcon,
-} from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
-import {DashboardHero, DashboardMetrics} from './components/DashboardHero';
-import {HistoryView} from './components/HistoryView';
-import {LoanLedgerView} from './components/LoanLedgerView';
-import {ReportsView} from './components/ReportsView';
-import {ShortcutGrid} from './components/ShortcutGrid';
-import {TopHeader} from './components/TopHeader';
-import {TransactionModal} from './components/TransactionModal';
-import {WalletBackupModal} from './components/WalletBackupModal';
+  CallQualityMode,
+  CallType,
+  ChatMessage,
+  ChatRoomSummary,
+  PeerInfo,
+  RingingInvite,
+} from './types/chat';
 import {
-  ActiveTab,
-  AppSettings,
-  CATEGORIES_BY_TYPE,
-  LedgerState,
-  TYPE_META,
-  Transaction,
-  TransactionType,
-} from './types/ledger';
-import {formatCount, formatCurrency, getCurrentYearMonth} from './utils/formatters';
-import {
-  hydrateLatestState,
-  loadStateSync,
-  persistStateSync,
-} from './utils/storage';
+  RTC_CONFIG,
+  applyBitrateToPeerConnection,
+  getMediaConstraints,
+  tuneSDPForQuality,
+} from './utils/webrtc';
 
-const WALLET_PALETTE = ['#0B5D4E', '#0284C7', '#7C3AED', '#D97706', '#DB2777'];
+interface LocalPrefs {
+  userName: string;
+  avatarEmoji: string;
+  darkMode: boolean;
+  qualityMode: CallQualityMode;
+}
 
-export default function App() {
-  const [state, setState] = useState<LedgerState>(() => loadStateSync());
-  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
-  const [selectedWalletId, setSelectedWalletId] = useState<string>('all');
-  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
-    getCurrentYearMonth()
-  );
+const PREFS_KEY = 'maruf_ruksi_golpo_prefs_v1';
+const TAB_IDENTITY_KEY = 'maruf_ruksi_tab_identity_v1';
 
-  // Transaction modal state
-  const [txModalOpen, setTxModalOpen] = useState(false);
-  const [txModalType, setTxModalType] = useState<TransactionType>('expense');
-  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
-  const [prefillPerson, setPrefillPerson] = useState<string | undefined>(undefined);
-  const [prefillAmount, setPrefillAmount] = useState<number | undefined>(undefined);
+function loadPrefs(): LocalPrefs & {hasIdentity: boolean} {
+  let darkMode = false;
+  let qualityMode: CallQualityMode = 'ultra_low';
+  let savedName = 'মারুফ';
+  let savedEmoji = '❤️';
 
-  // Settings / Wallet / Backup modal state
-  const [backupModalOpen, setBackupModalOpen] = useState(false);
-
-  // Hydrate newer state from IndexedDB if available
-  useEffect(() => {
-    let mounted = true;
-    hydrateLatestState().then((newer) => {
-      if (mounted && newer) {
-        setState(newer);
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalPrefs>;
+      darkMode = Boolean(parsed.darkMode);
+      if (parsed.qualityMode === 'balanced' || parsed.qualityMode === 'hd') {
+        qualityMode = parsed.qualityMode;
       }
-    });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  // Sync dark mode class on <html>
-  useEffect(() => {
-    const root = document.documentElement;
-    if (state.settings.darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+      if (parsed.userName) savedName = parsed.userName;
+      if (parsed.avatarEmoji) savedEmoji = parsed.avatarEmoji;
     }
-  }, [state.settings.darkMode]);
+  } catch {
+    // ignore
+  }
 
-  const updateState = (updater: (prev: LedgerState) => LedgerState) => {
-    setState((prev) => {
-      const next = {
-        ...updater(prev),
-        updatedAt: Date.now(),
-      };
-      persistStateSync(next);
-      return next;
-    });
-  };
-
-  // Available months sorted descending
-  const availableMonths = useMemo(() => {
-    const set = new Set<string>([getCurrentYearMonth()]);
-    for (const tx of state.transactions) {
-      if (tx.date && tx.date.length >= 7) {
-        set.add(tx.date.slice(0, 7));
-      }
-    }
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [state.transactions]);
-
-  // Unique person names & titles for smart autocomplete
-  const {existingPeople, existingTitles} = useMemo(() => {
-    const pSet = new Set<string>();
-    const tSet = new Set<string>();
-    for (const tx of state.transactions) {
-      if (tx.personName?.trim()) pSet.add(tx.personName.trim());
-      if (tx.title?.trim()) tSet.add(tx.title.trim());
-    }
-    return {
-      existingPeople: Array.from(pSet).sort(),
-      existingTitles: Array.from(tSet).slice(0, 30),
-    };
-  }, [state.transactions]);
-
-  // Transactions filtered by wallet
-  const walletTransactions = useMemo(() => {
-    if (selectedWalletId === 'all') return state.transactions;
-    return state.transactions.filter((t) => t.walletId === selectedWalletId);
-  }, [state.transactions, selectedWalletId]);
-
-  // Transactions filtered by wallet + month
-  const periodTransactions = useMemo(() => {
-    if (selectedMonth === 'all') return walletTransactions;
-    return walletTransactions.filter((t) => t.date.startsWith(selectedMonth));
-  }, [walletTransactions, selectedMonth]);
-
-  // Per-wallet balances
-  const walletBalances = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const w of state.wallets) {
-      map.set(w.id, w.initialBalance || 0);
-    }
-    for (const tx of state.transactions) {
-      const sign = TYPE_META[tx.type].affectsBalance;
-      map.set(tx.walletId, (map.get(tx.walletId) || 0) + sign * tx.amount);
-    }
-    return map;
-  }, [state.wallets, state.transactions]);
-
-  // Computed Dashboard Metrics + Smart Insights
-  const {metrics, smartInsights} = useMemo(() => {
-    const initialSum = state.wallets
-      .filter((w) => selectedWalletId === 'all' || w.id === selectedWalletId)
-      .reduce((sum, w) => sum + (w.initialBalance || 0), 0);
-
-    let totalBalance = initialSum;
-    let todayNet = 0;
-    let todayIncome = 0;
-    let todayExpense = 0;
-
-    const now = new Date();
-    const todayPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-      2,
-      '0'
-    )}-${String(now.getDate()).padStart(2, '0')}`;
-
-    let allTimeLoanTaken = 0;
-    let allTimeLoanRepaid = 0;
-    let allTimeLoanGiven = 0;
-    let allTimeLoanCollected = 0;
-
-    for (const tx of walletTransactions) {
-      const sign = TYPE_META[tx.type].affectsBalance;
-      totalBalance += sign * tx.amount;
-      if (tx.date.startsWith(todayPrefix)) {
-        todayNet += sign * tx.amount;
-        if (tx.type === 'income') todayIncome += tx.amount;
-        if (tx.type === 'expense') todayExpense += tx.amount;
-      }
-      if (tx.type === 'loan_taken') allTimeLoanTaken += tx.amount;
-      if (tx.type === 'loan_repaid') allTimeLoanRepaid += tx.amount;
-      if (tx.type === 'loan_given') allTimeLoanGiven += tx.amount;
-      if (tx.type === 'loan_collected') allTimeLoanCollected += tx.amount;
-    }
-
-    let totalIncome = 0;
-    let totalExpense = 0;
-    let totalLoanTaken = 0;
-    let totalLoanRepaid = 0;
-    let totalLoanGiven = 0;
-    let totalLoanCollected = 0;
-    const expCatMap = new Map<string, number>();
-
-    for (const tx of periodTransactions) {
-      if (tx.type === 'income') totalIncome += tx.amount;
-      if (tx.type === 'expense') {
-        totalExpense += tx.amount;
-        expCatMap.set(tx.category, (expCatMap.get(tx.category) || 0) + tx.amount);
-      }
-      if (tx.type === 'loan_taken') totalLoanTaken += tx.amount;
-      if (tx.type === 'loan_repaid') totalLoanRepaid += tx.amount;
-      if (tx.type === 'loan_given') totalLoanGiven += tx.amount;
-      if (tx.type === 'loan_collected') totalLoanCollected += tx.amount;
-    }
-
-    const daysElapsed = Math.max(1, now.getDate());
-    const dailyAvgExpense = Math.round(totalExpense / daysElapsed);
-    const expenseRatioPct =
-      totalIncome > 0
-        ? Math.min(100, Math.round((totalExpense / totalIncome) * 100))
-        : totalExpense > 0
-        ? 100
-        : 0;
-
-    let topExpenseCategory = '';
-    let topExpenseAmount = 0;
-    for (const [cat, amt] of expCatMap.entries()) {
-      if (amt > topExpenseAmount) {
-        topExpenseAmount = amt;
-        topExpenseCategory = cat;
-      }
-    }
-
-    return {
-      metrics: {
-        totalBalance,
-        todayNet,
-        totalIncome,
-        totalExpense,
-        totalLoanTaken,
-        totalLoanRepaid,
-        remainingDebt: Math.max(0, allTimeLoanTaken - allTimeLoanRepaid),
-        totalLoanGiven,
-        totalLoanCollected,
-        remainingReceivable: Math.max(0, allTimeLoanGiven - allTimeLoanCollected),
-        entryCount: periodTransactions.length,
-      },
-      smartInsights: {
-        todayIncome,
-        todayExpense,
-        dailyAvgExpense,
-        expenseRatioPct,
-        topExpenseCategory,
-        topExpenseAmount,
-      },
-    };
-  }, [state.wallets, selectedWalletId, walletTransactions, periodTransactions]);
-
-  const hasSampleData = useMemo(
-    () => state.transactions.some((t) => t.isSample),
-    [state.transactions]
-  );
-
-  // Handlers
-  const openCreateModal = (
-    type: TransactionType = 'expense',
-    person?: string,
-    amount?: number
-  ) => {
-    setEditingTx(null);
-    setTxModalType(type);
-    setPrefillPerson(person);
-    setPrefillAmount(amount);
-    setTxModalOpen(true);
-  };
-
-  const openEditModal = (tx: Transaction) => {
-    setEditingTx(tx);
-    setTxModalType(tx.type);
-    setPrefillPerson(undefined);
-    setPrefillAmount(undefined);
-    setTxModalOpen(true);
-  };
-
-  const handleSaveTransaction = (
-    data: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>,
-    existingId?: string,
-    newCustomCategory?: string
-  ) => {
-    const now = Date.now();
-    updateState((prev) => {
-      let nextCustomCategories = prev.customCategories;
-      if (newCustomCategory) {
-        const builtIns = CATEGORIES_BY_TYPE[data.type] || [];
-        const existingCustoms = prev.customCategories?.[data.type] || [];
-        if (
-          !builtIns.includes(newCustomCategory) &&
-          !existingCustoms.includes(newCustomCategory)
-        ) {
-          nextCustomCategories = {
-            ...prev.customCategories,
-            [data.type]: [...existingCustoms, newCustomCategory],
-          };
-        }
-      }
-
-      if (existingId) {
+  try {
+    const tabRaw = sessionStorage.getItem(TAB_IDENTITY_KEY);
+    if (tabRaw) {
+      const tabParsed = JSON.parse(tabRaw) as {userName?: string; avatarEmoji?: string};
+      if (tabParsed.userName) {
         return {
-          ...prev,
-          customCategories: nextCustomCategories,
-          transactions: prev.transactions.map((t) =>
-            t.id === existingId ? {...t, ...data, updatedAt: now} : t
-          ),
+          userName: tabParsed.userName,
+          avatarEmoji: tabParsed.avatarEmoji || '❤️',
+          darkMode,
+          qualityMode,
+          hasIdentity: true,
         };
       }
+    }
+  } catch {
+    // ignore
+  }
 
-      const newTx: Transaction = {
-        ...data,
-        id: `tx-${now}-${Math.random().toString(36).slice(2, 7)}`,
-        createdAt: now,
-        updatedAt: now,
+  return {
+    userName: savedName,
+    avatarEmoji: savedEmoji,
+    darkMode,
+    qualityMode,
+    hasIdentity: false,
+  };
+}
+
+function getInitialRoomFromUrl(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const r = params.get('room');
+    if (r && r.trim().length >= 2) return r.trim();
+  } catch {
+    // ignore
+  }
+  return 'maruf-ruksi';
+}
+
+export default function App() {
+  const initialLoaded = loadPrefs();
+  const [prefs, setPrefs] = useState<LocalPrefs>({
+    userName: initialLoaded.userName,
+    avatarEmoji: initialLoaded.avatarEmoji,
+    darkMode: initialLoaded.darkMode,
+    qualityMode: initialLoaded.qualityMode,
+  });
+  const [needsWelcome, setNeedsWelcome] = useState<boolean>(!initialLoaded.hasIdentity);
+  const [modalMode, setModalMode] = useState<'profile' | 'new_room' | null>(null);
+  const [showMobileChat, setShowMobileChat] = useState(true);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Server-synced chat state
+  const [selfPeerId, setSelfPeerId] = useState('');
+  const [activeRoomId, setActiveRoomId] = useState<string>(() => getInitialRoomFromUrl());
+  const [activeRoomName, setActiveRoomName] = useState('মারুফ ও রুক্সির গল্প ❤️');
+  const [rooms, setRooms] = useState<ChatRoomSummary[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [callPeers, setCallPeers] = useState<PeerInfo[]>([]);
+  const [typingMap, setTypingMap] = useState<Record<string, string>>({});
+
+  // Call & WebRTC state
+  const [inCall, setInCall] = useState(false);
+  const [callType, setCallType] = useState<CallType>('audio');
+  const [muted, setMuted] = useState(false);
+  const [videoOff, setVideoOff] = useState(false);
+  const [incomingRing, setIncomingRing] = useState<RingingInvite | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStreams, setRemoteStreams] = useState<
+    Array<{peerId: string; stream: MediaStream}>
+  >([]);
+
+  // Refs for WebSocket & WebRTC lifecycle
+  const wsRef = useRef<WebSocket | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const selfPeerIdRef = useRef<string>('');
+  const inCallRef = useRef<boolean>(false);
+  const qualityModeRef = useRef<CallQualityMode>(prefs.qualityMode);
+  const activeRoomRef = useRef<string>(activeRoomId);
+  const prefsRef = useRef<LocalPrefs>(prefs);
+
+  useEffect(() => {
+    prefsRef.current = prefs;
+    qualityModeRef.current = prefs.qualityMode;
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+    const root = document.documentElement;
+    if (prefs.darkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [prefs]);
+
+  useEffect(() => {
+    activeRoomRef.current = activeRoomId;
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    inCallRef.current = inCall;
+  }, [inCall]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  const sendWS = useCallback((event: string, data: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({event, data}));
+    }
+  }, []);
+
+  const cleanupPeerConnection = useCallback((peerId: string) => {
+    const pc = pcsRef.current.get(peerId);
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.close();
+      pcsRef.current.delete(peerId);
+    }
+    pendingIceRef.current.delete(peerId);
+    setRemoteStreams((prev) => prev.filter((item) => item.peerId !== peerId));
+  }, []);
+
+  const cleanupAllCallResources = useCallback(() => {
+    for (const peerId of pcsRef.current.keys()) {
+      cleanupPeerConnection(peerId);
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    setLocalStream(null);
+    setRemoteStreams([]);
+  }, [cleanupPeerConnection]);
+
+  const createPeerConnection = useCallback(
+    (remotePeerId: string): RTCPeerConnection => {
+      const existing = pcsRef.current.get(remotePeerId);
+      if (existing) return existing;
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      pcsRef.current.set(remotePeerId, pc);
+
+      if (localStreamRef.current) {
+        for (const track of localStreamRef.current.getTracks()) {
+          pc.addTrack(track, localStreamRef.current);
+        }
+      }
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          sendWS('webrtc:signal', {
+            targetPeerId: remotePeerId,
+            signalType: 'ice',
+            payload: ev.candidate.toJSON(),
+          });
+        }
       };
-      return {
-        ...prev,
-        customCategories: nextCustomCategories,
-        transactions: [newTx, ...prev.transactions],
+
+      pc.ontrack = (ev) => {
+        const stream = ev.streams[0];
+        if (!stream) return;
+        setRemoteStreams((prev) => {
+          const exists = prev.some((item) => item.peerId === remotePeerId);
+          if (exists) {
+            return prev.map((item) =>
+              item.peerId === remotePeerId ? {peerId: remotePeerId, stream} : item
+            );
+          }
+          return [...prev, {peerId: remotePeerId, stream}];
+        });
       };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          void applyBitrateToPeerConnection(pc, qualityModeRef.current);
+        }
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          cleanupPeerConnection(remotePeerId);
+        }
+      };
+
+      return pc;
+    },
+    [sendWS, cleanupPeerConnection]
+  );
+
+  const handleWebRTCSignal = useCallback(
+    async (
+      fromPeerId: string,
+      signalType: 'offer' | 'answer' | 'ice',
+      payload: unknown
+    ) => {
+      if (!inCallRef.current || !localStreamRef.current) return;
+
+      const pc = createPeerConnection(fromPeerId);
+
+      try {
+        if (signalType === 'offer') {
+          const desc = payload as RTCSessionDescriptionInit;
+          await pc.setRemoteDescription(new RTCSessionDescription(desc));
+
+          const queued = pendingIceRef.current.get(fromPeerId) || [];
+          for (const cand of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          }
+          pendingIceRef.current.delete(fromPeerId);
+
+          const answer = await pc.createAnswer();
+          const tunedSdp = answer.sdp
+            ? tuneSDPForQuality(answer.sdp, qualityModeRef.current)
+            : answer.sdp;
+          const tunedAnswer: RTCSessionDescriptionInit = {
+            type: answer.type,
+            sdp: tunedSdp,
+          };
+          await pc.setLocalDescription(tunedAnswer);
+          sendWS('webrtc:signal', {
+            targetPeerId: fromPeerId,
+            signalType: 'answer',
+            payload: tunedAnswer,
+          });
+          await applyBitrateToPeerConnection(pc, qualityModeRef.current);
+        } else if (signalType === 'answer') {
+          const desc = payload as RTCSessionDescriptionInit;
+          await pc.setRemoteDescription(new RTCSessionDescription(desc));
+
+          const queued = pendingIceRef.current.get(fromPeerId) || [];
+          for (const cand of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          }
+          pendingIceRef.current.delete(fromPeerId);
+          await applyBitrateToPeerConnection(pc, qualityModeRef.current);
+        } else if (signalType === 'ice') {
+          const cand = payload as RTCIceCandidateInit;
+          if (pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } else {
+            const list = pendingIceRef.current.get(fromPeerId) || [];
+            list.push(cand);
+            pendingIceRef.current.set(fromPeerId, list);
+          }
+        }
+      } catch {
+        // Ignore transient signaling race errors
+      }
+    },
+    [createPeerConnection, sendWS]
+  );
+
+  const syncCallPeerConnections = useCallback(
+    async (activeCallPeers: PeerInfo[]) => {
+      if (!inCallRef.current || !localStreamRef.current) return;
+      const myId = selfPeerIdRef.current;
+      const remoteIds = new Set(
+        activeCallPeers.filter((p) => p.peerId !== myId).map((p) => p.peerId)
+      );
+
+      for (const existingId of Array.from(pcsRef.current.keys())) {
+        if (!remoteIds.has(existingId)) {
+          cleanupPeerConnection(existingId);
+        }
+      }
+
+      for (const remoteId of remoteIds) {
+        if (!pcsRef.current.has(remoteId) && myId < remoteId) {
+          const pc = createPeerConnection(remoteId);
+          try {
+            const offer = await pc.createOffer();
+            const tunedSdp = offer.sdp
+              ? tuneSDPForQuality(offer.sdp, qualityModeRef.current)
+              : offer.sdp;
+            const tunedOffer: RTCSessionDescriptionInit = {
+              type: offer.type,
+              sdp: tunedSdp,
+            };
+            await pc.setLocalDescription(tunedOffer);
+            sendWS('webrtc:signal', {
+              targetPeerId: remoteId,
+              signalType: 'offer',
+              payload: tunedOffer,
+            });
+          } catch {
+            // ignore offer failure
+          }
+        }
+      }
+    },
+    [cleanupPeerConnection, createPeerConnection, sendWS]
+  );
+
+  // Connect & auto-reconnect WebSocket
+  useEffect(() => {
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+
+    const connect = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            event: 'room:join',
+            data: {
+              roomId: activeRoomRef.current,
+              userName: prefsRef.current.userName,
+              avatarEmoji: prefsRef.current.avatarEmoji,
+            },
+          })
+        );
+      };
+
+      ws.onmessage = (ev) => {
+        let parsed: {event?: string; data?: Record<string, unknown>};
+        try {
+          parsed = JSON.parse(ev.data as string) as {
+            event?: string;
+            data?: Record<string, unknown>;
+          };
+        } catch {
+          return;
+        }
+        const event = parsed.event;
+        const data = parsed.data || {};
+
+        if (event === 'session:ready') {
+          const id = String(data.selfPeerId || '');
+          selfPeerIdRef.current = id;
+          setSelfPeerId(id);
+
+          const roomObj = data.room as {id: string; name: string};
+          setActiveRoomId(roomObj.id);
+          setActiveRoomName(roomObj.name);
+          setRooms((data.roomsList as ChatRoomSummary[]) || []);
+          setMessages((data.messages as ChatMessage[]) || []);
+          setPeers((data.peers as PeerInfo[]) || []);
+          const nextCallPeers = (data.callPeers as PeerInfo[]) || [];
+          setCallPeers(nextCallPeers);
+          setTypingMap({});
+        } else if (event === 'room:updated') {
+          setRooms((data.roomsList as ChatRoomSummary[]) || []);
+        } else if (event === 'peers:updated') {
+          setPeers((data.peers as PeerInfo[]) || []);
+        } else if (event === 'chat:message') {
+          const incoming = data.message as ChatMessage;
+          setMessages((prev) =>
+            prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+          );
+        } else if (event === 'chat:reaction') {
+          const messageId = String(data.messageId || '');
+          const reactions = (data.reactions as Record<string, string[]>) || {};
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? {...m, reactions} : m))
+          );
+        } else if (event === 'chat:typing') {
+          const peerId = String(data.peerId || '');
+          const name = String(data.userName || '');
+          const isTyping = Boolean(data.isTyping);
+          setTypingMap((prev) => {
+            const next = {...prev};
+            if (isTyping) next[peerId] = name;
+            else delete next[peerId];
+            return next;
+          });
+        } else if (event === 'call:ringing') {
+          if (!inCallRef.current) {
+            setIncomingRing(data as unknown as RingingInvite);
+          }
+        } else if (event === 'call:participants') {
+          const list = (data.callPeers as PeerInfo[]) || [];
+          setCallPeers(list);
+          void syncCallPeerConnections(list);
+          if (list.length === 0) {
+            setIncomingRing(null);
+          }
+        } else if (event === 'call:peer_left') {
+          const peerId = String(data.peerId || '');
+          cleanupPeerConnection(peerId);
+        } else if (event === 'webrtc:signal') {
+          void handleWebRTCSignal(
+            String(data.fromPeerId || ''),
+            data.signalType as 'offer' | 'answer' | 'ice',
+            data.payload
+          );
+        }
+      };
+
+      ws.onclose = () => {
+        if (!disposed) {
+          reconnectTimer = window.setTimeout(connect, 2000);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+      cleanupAllCallResources();
+    };
+  }, [cleanupAllCallResources, cleanupPeerConnection, handleWebRTCSignal, syncCallPeerConnections]);
+
+  // Subtle synthesized ringtone while incomingRing is active
+  useEffect(() => {
+    if (!incomingRing) return;
+    let ctx: AudioContext | null = null;
+    const playTone = () => {
+      try {
+        ctx = ctx || new AudioContext();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+        osc.frequency.setValueAtTime(783.99, ctx.currentTime + 0.16);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.46);
+      } catch {
+        // Autoplay may be blocked before user gesture
+      }
+    };
+    playTone();
+    const timer = window.setInterval(playTone, 2200);
+    return () => {
+      window.clearInterval(timer);
+      ctx?.close().catch(() => {});
+    };
+  }, [incomingRing]);
+
+  const startOrJoinCall = async (type: CallType, isJoining: boolean) => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(
+        getMediaConstraints(type, prefs.qualityMode)
+      );
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      setCallType(type);
+      setMuted(false);
+      setVideoOff(type === 'audio');
+      setInCall(true);
+      inCallRef.current = true;
+      setIncomingRing(null);
+
+      sendWS(isJoining ? 'call:join' : 'call:start', {callType: type});
+      sendWS('call:media_state', {
+        muted: false,
+        videoOff: type === 'audio',
+        lowDataMode: prefs.qualityMode,
+      });
+    } catch {
+      showToast('কল করার জন্য মাইক্রোফোন / ক্যামেরার অনুমতি দিন');
+    }
+  };
+
+  const handleEndCall = () => {
+    setInCall(false);
+    inCallRef.current = false;
+    cleanupAllCallResources();
+    sendWS('call:leave', {});
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    localStreamRef.current?.getAudioTracks().forEach((t) => {
+      t.enabled = !nextMuted;
+    });
+    sendWS('call:media_state', {
+      muted: nextMuted,
+      videoOff,
+      lowDataMode: prefs.qualityMode,
     });
   };
 
-  const handleUpdateSettings = (partial: Partial<AppSettings>) => {
-    updateState((prev) => ({
-      ...prev,
-      settings: {...prev.settings, ...partial},
-    }));
+  const handleToggleVideo = async () => {
+    if (callType === 'audio' && videoOff) {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({
+          video: getMediaConstraints('video', prefs.qualityMode).video,
+        });
+        const videoTrack = camStream.getVideoTracks()[0];
+        if (videoTrack && localStreamRef.current) {
+          localStreamRef.current.addTrack(videoTrack);
+          setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+          for (const pc of pcsRef.current.values()) {
+            pc.addTrack(videoTrack, localStreamRef.current);
+          }
+          setCallType('video');
+          setVideoOff(false);
+          sendWS('call:media_state', {
+            muted,
+            videoOff: false,
+            lowDataMode: prefs.qualityMode,
+          });
+          return;
+        }
+      } catch {
+        showToast('ক্যামেরা চালু করা যায়নি');
+        return;
+      }
+    }
+
+    const nextOff = !videoOff;
+    setVideoOff(nextOff);
+    localStreamRef.current?.getVideoTracks().forEach((t) => {
+      t.enabled = !nextOff;
+    });
+    sendWS('call:media_state', {
+      muted,
+      videoOff: nextOff,
+      lowDataMode: prefs.qualityMode,
+    });
   };
 
-  const handleAddWallet = (name: string) => {
-    const id = `wallet-${Date.now()}`;
-    const color = WALLET_PALETTE[state.wallets.length % WALLET_PALETTE.length];
-    updateState((prev) => ({
-      ...prev,
-      wallets: [
-        ...prev.wallets,
-        {id, name, icon: 'savings', initialBalance: 0, color},
-      ],
-    }));
+  const handleCycleQualityMode = async () => {
+    const order: CallQualityMode[] = ['ultra_low', 'balanced', 'hd'];
+    const idx = order.indexOf(prefs.qualityMode);
+    const nextMode = order[(idx + 1) % order.length];
+    setPrefs((prev) => ({...prev, qualityMode: nextMode}));
+    qualityModeRef.current = nextMode;
+
+    for (const pc of pcsRef.current.values()) {
+      await applyBitrateToPeerConnection(pc, nextMode);
+    }
+    if (inCall) {
+      sendWS('call:media_state', {
+        muted,
+        videoOff,
+        lowDataMode: nextMode,
+      });
+    }
+    const label =
+      nextMode === 'ultra_low'
+        ? 'আল্ট্রা লো-ডাটা মোড চালু (~১৮ kbps)'
+        : nextMode === 'balanced'
+        ? 'সাধারণ ডাটা মোড চালু'
+        : 'HD কোয়ালিটি চালু';
+    showToast(label);
   };
 
-  const handleClearSampleData = () => {
-    updateState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.filter((t) => !t.isSample),
-    }));
+  const handleSelectRoom = (roomId: string) => {
+    if (inCall) handleEndCall();
+    setActiveRoomId(roomId);
+    activeRoomRef.current = roomId;
+    setShowMobileChat(true);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', roomId);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+    sendWS('room:join', {
+      roomId,
+      userName: prefs.userName,
+      avatarEmoji: prefs.avatarEmoji,
+    });
   };
+
+  const handleCreateRoom = (roomName: string) => {
+    if (inCall) handleEndCall();
+    const roomId = `golpo-${Math.random().toString(36).slice(2, 7)}`;
+    setActiveRoomId(roomId);
+    activeRoomRef.current = roomId;
+    setShowMobileChat(true);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', roomId);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+    sendWS('room:create', {
+      roomId,
+      roomName,
+      userName: prefs.userName,
+      avatarEmoji: prefs.avatarEmoji,
+    });
+    showToast(`"${roomName}" তৈরি হয়েছে — ইনভাইট লিংক শেয়ার করুন`);
+  };
+
+  const handleSaveProfile = (name: string, emoji: string) => {
+    setPrefs((prev) => ({...prev, userName: name, avatarEmoji: emoji}));
+    setNeedsWelcome(false);
+    try {
+      sessionStorage.setItem(
+        TAB_IDENTITY_KEY,
+        JSON.stringify({userName: name, avatarEmoji: emoji})
+      );
+    } catch {
+      // ignore
+    }
+    sendWS('room:join', {
+      roomId: activeRoomId,
+      userName: name,
+      avatarEmoji: emoji,
+    });
+    showToast(`স্বাগতম ${emoji} ${name}!`);
+  };
+
+  const handleCopyInvite = async (roomId: string) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', roomId);
+      await navigator.clipboard.writeText(url.toString());
+      showToast('ইনভাইট লিংক কপি হয়েছে! বন্ধুদের পাঠিয়ে দিন ❤️');
+    } catch {
+      showToast(`রুম কোড: ${roomId}`);
+    }
+  };
+
+  const typingUsers = Object.values(typingMap);
 
   return (
-    <div className="min-h-screen bg-[#F4F7F6] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28 transition-colors">
-      <TopHeader
-        userName={state.settings.userName}
-        darkMode={state.settings.darkMode}
-        onGoHome={() => setActiveTab('home')}
-        onToggleDarkMode={() =>
-          handleUpdateSettings({darkMode: !state.settings.darkMode})
-        }
-        onOpenSettings={() => setBackupModalOpen(true)}
-      />
+    <div className="h-dvh flex flex-col overflow-hidden bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Top App Download Bar */}
+      <TopDownloadBanner />
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-3 sm:pt-5">
-        {activeTab === 'home' && (
-          <div className="space-y-6">
-            {/* Hero Dashboard */}
-            <DashboardHero
-              metrics={metrics}
-              wallets={state.wallets}
-              selectedWalletId={selectedWalletId}
-              onSelectWallet={setSelectedWalletId}
-              selectedMonth={selectedMonth}
-              availableMonths={availableMonths}
-              onSelectMonth={setSelectedMonth}
-              hideBalances={state.settings.hideBalances}
-              onToggleHideBalances={() =>
-                handleUpdateSettings({hideBalances: !state.settings.hideBalances})
-              }
-              digitLocale={state.settings.digitLocale}
-            />
-
-            {/* Quick Action Shortcuts */}
-            <ShortcutGrid
-              onAddTransaction={(type) => openCreateModal(type)}
-              onOpenHistory={() => setActiveTab('history')}
-              onOpenLoans={() => setActiveTab('loans')}
-              onOpenReports={() => setActiveTab('reports')}
-              onOpenWallets={() => setBackupModalOpen(true)}
-            />
-
-            {/* Smart Financial Insights & Wallet Snapshot (No raw transactions feed on Home) */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Smart Cashflow & Spending Health */}
-              <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0B5D4E] dark:text-emerald-400 flex items-center justify-center">
-                      <TrendingUp className="w-4 h-4" />
-                    </span>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                      স্মার্ট হিসাব বিশ্লেষণ
-                    </h2>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B5D4E] dark:text-emerald-400">
-                    <Lock className="w-3 h-3" />
-                    <span>ডাটা সুরক্ষিত</span>
-                  </span>
-                </div>
-
-                {/* Income vs Expense Ratio Bar */}
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      আয়ের তুলনায় খরচ
-                    </span>
-                    <span className="font-bold tabular-nums text-slate-900 dark:text-white">
-                      {formatCount(smartInsights.expenseRatioPct, state.settings.digitLocale)}% খরচ হয়েছে
-                    </span>
-                  </div>
-                  <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        smartInsights.expenseRatioPct > 85
-                          ? 'bg-rose-500'
-                          : smartInsights.expenseRatioPct > 60
-                          ? 'bg-amber-500'
-                          : 'bg-[#0B5D4E] dark:bg-emerald-500'
-                      }`}
-                      style={{width: `${smartInsights.expenseRatioPct}%`}}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5 pt-1">
-                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      আজকের আয়
-                    </p>
-                    <p className="mt-1 text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {formatCurrency(
-                        smartInsights.todayIncome,
-                        state.settings.digitLocale,
-                        {masked: state.settings.hideBalances}
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      আজকের খরচ
-                    </p>
-                    <p className="mt-1 text-sm font-bold tabular-nums text-rose-600 dark:text-rose-400">
-                      {formatCurrency(
-                        smartInsights.todayExpense,
-                        state.settings.digitLocale,
-                        {masked: state.settings.hideBalances}
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      দৈনিক গড় ব্যয়
-                    </p>
-                    <p className="mt-1 text-sm font-bold tabular-nums text-slate-900 dark:text-white">
-                      {formatCurrency(
-                        smartInsights.dailyAvgExpense,
-                        state.settings.digitLocale,
-                        {masked: state.settings.hideBalances}
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                {smartInsights.topExpenseCategory && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    সর্বোচ্চ খরচের খাত:{' '}
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      {smartInsights.topExpenseCategory}
-                    </span>{' '}
-                    (
-                    <span className="tabular-nums font-semibold text-rose-600 dark:text-rose-400">
-                      {formatCurrency(
-                        smartInsights.topExpenseAmount,
-                        state.settings.digitLocale,
-                        {masked: state.settings.hideBalances}
-                      )}
-                    </span>
-                    )
-                  </p>
-                )}
-              </section>
-
-              {/* Wallet Balances + Smart History & Loan Quick Actions */}
-              <div className="space-y-4">
-                <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5">
-                  <div className="flex items-center justify-between mb-3">
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                      ওয়ালেট ব্যালেন্স
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setBackupModalOpen(true)}
-                      className="text-xs font-semibold text-[#0B5D4E] dark:text-emerald-400 hover:underline cursor-pointer"
-                    >
-                      ওয়ালেট ও ব্যাকআপ
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {state.wallets.map((w) => {
-                      const bal = walletBalances.get(w.id) || 0;
-                      const isSelected = selectedWalletId === w.id;
-                      return (
-                        <button
-                          key={w.id}
-                          type="button"
-                          onClick={() =>
-                            setSelectedWalletId(isSelected ? 'all' : w.id)
-                          }
-                          className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                            isSelected
-                              ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-[#0B5D4E] dark:border-emerald-500'
-                              : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-800 hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-6 h-6 rounded-lg flex items-center justify-center text-white shrink-0"
-                              style={{backgroundColor: w.color}}
-                            >
-                              <WalletIcon className="w-3.5 h-3.5" />
-                            </span>
-                            <span className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate">
-                              {w.name}
-                            </span>
-                          </div>
-                          <p className="mt-2 text-sm sm:text-base font-bold tabular-nums text-slate-900 dark:text-white">
-                            {formatCurrency(bal, state.settings.digitLocale, {
-                              masked: state.settings.hideBalances,
-                            })}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('history')}
-                    className="flex items-center justify-between gap-2 px-4 min-h-[52px] rounded-2xl bg-[#0B5D4E] hover:bg-[#094D40] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <History className="w-4 h-4" />
-                      <span>হিস্টোরি (১ সপ্তাহ / মাস)</span>
-                    </span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('loans')}
-                    className="flex items-center justify-between gap-2 px-4 min-h-[52px] rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-900/50 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <HandCoins className="w-4 h-4" />
-                      <span>
-                        বাকি ঋণ:{' '}
-                        {formatCurrency(
-                          metrics.remainingDebt,
-                          state.settings.digitLocale,
-                          {masked: state.settings.hideBalances}
-                        )}
-                      </span>
-                    </span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {hasSampleData && (
-              <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                  শুরুর নমুনা এন্ট্রি দেখানো হচ্ছে — আপনার নিজের সব হিসাব স্থায়ীভাবে সেভ থাকবে ও মুছা যাবে না।
-                </p>
-                <button
-                  type="button"
-                  onClick={handleClearSampleData}
-                  className="text-xs font-semibold text-[#0B5D4E] dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  নমুনা ডাটা সরান
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'history' && (
-          <HistoryView
-            transactions={state.transactions}
-            wallets={state.wallets}
-            digitLocale={state.settings.digitLocale}
-            hideBalances={state.settings.hideBalances}
-            onEdit={openEditModal}
-            onQuickAdd={() => openCreateModal('expense')}
+      {/* Main Messenger 2-Pane Workspace */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Left Sidebar: Chats & Online Active Now */}
+        <div
+          className={`${
+            showMobileChat ? 'hidden md:block' : 'block'
+          } w-full md:w-80 lg:w-96 h-full shrink-0`}
+        >
+          <MessengerSidebar
+            selfPeerId={selfPeerId}
+            userName={prefs.userName}
+            avatarEmoji={prefs.avatarEmoji}
+            activeRoomId={activeRoomId}
+            rooms={rooms}
+            peers={peers}
+            darkMode={prefs.darkMode}
+            onSelectRoom={handleSelectRoom}
+            onOpenNewRoom={() => setModalMode('new_room')}
+            onOpenProfile={() => setModalMode('profile')}
+            onToggleDarkMode={() =>
+              setPrefs((prev) => ({...prev, darkMode: !prev.darkMode}))
+            }
+            onCopyInvite={handleCopyInvite}
           />
-        )}
-
-        {activeTab === 'loans' && (
-          <div className="space-y-5">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-                ঋণ ও দেনা-পাওনা খাতা
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                কার কাছে কত ঋণ নেওয়া আছে, কত পরিশোধ করেছেন এবং পাওনার বিস্তারিত হিসাব
-              </p>
-            </div>
-
-            <LoanLedgerView
-              transactions={walletTransactions}
-              digitLocale={state.settings.digitLocale}
-              hideBalances={state.settings.hideBalances}
-              onAddLoanAction={(type, person, amount) =>
-                openCreateModal(type, person, amount)
-              }
-            />
-          </div>
-        )}
-
-        {activeTab === 'reports' && (
-          <div className="space-y-5">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-                আয়-ব্যয় ও ওয়ালেট রিপোর্ট
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                মাসভিত্তিক মোট খরচ, আয়, ঋণ এবং ওয়ালেটের বর্তমান স্থিতি
-              </p>
-            </div>
-
-            <ReportsView
-              transactions={state.transactions}
-              wallets={state.wallets}
-              digitLocale={state.settings.digitLocale}
-              hideBalances={state.settings.hideBalances}
-            />
-          </div>
-        )}
-      </main>
-
-      {/* Bottom Icon Navigation Dock */}
-      <nav
-        aria-label="নিচের আইকন নেভিগেশন"
-        className="fixed bottom-0 left-0 right-0 md:bottom-4 md:left-1/2 md:-translate-x-1/2 md:w-full md:max-w-lg z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t md:border border-slate-200 dark:border-slate-800 md:rounded-2xl md:shadow-xl pb-safe"
-      >
-        <div className="grid grid-cols-5 items-center h-16 px-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors ${
-              activeTab === 'home'
-                ? 'text-[#0B5D4E] dark:text-emerald-400 font-semibold'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <Home className="w-5 h-5" />
-            <span className="text-[10px] mt-1 whitespace-nowrap">হোম</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors ${
-              activeTab === 'history'
-                ? 'text-[#0B5D4E] dark:text-emerald-400 font-semibold'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <History className="w-5 h-5" />
-            <span className="text-[10px] mt-1 whitespace-nowrap">হিস্টোরি</span>
-          </button>
-
-          <div className="flex items-center justify-center">
-            <button
-              type="button"
-              onClick={() => openCreateModal('expense')}
-              aria-label="নতুন হিসাব যোগ করুন"
-              className="w-12 h-12 -mt-4 rounded-2xl bg-[#0B5D4E] hover:bg-[#094D40] text-white shadow-lg shadow-emerald-950/25 flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
-            >
-              <Plus className="w-6 h-6" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('loans')}
-            className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors ${
-              activeTab === 'loans'
-                ? 'text-[#0B5D4E] dark:text-emerald-400 font-semibold'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <HandCoins className="w-5 h-5" />
-            <span className="text-[10px] mt-1 whitespace-nowrap">ঋণ খাতা</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('reports')}
-            className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors ${
-              activeTab === 'reports'
-                ? 'text-[#0B5D4E] dark:text-emerald-400 font-semibold'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <BarChart3 className="w-5 h-5" />
-            <span className="text-[10px] mt-1 whitespace-nowrap">রিপোর্ট</span>
-          </button>
         </div>
-      </nav>
 
-      {/* Add / Edit Transaction Modal */}
-      <TransactionModal
-        isOpen={txModalOpen}
-        initialType={txModalType}
-        editingTransaction={editingTx}
-        prefillPersonName={prefillPerson}
-        prefillAmount={prefillAmount}
-        wallets={state.wallets}
-        customCategories={state.customCategories}
-        existingPeople={existingPeople}
-        existingTitles={existingTitles}
-        digitLocale={state.settings.digitLocale}
-        onClose={() => setTxModalOpen(false)}
-        onSave={handleSaveTransaction}
-      />
+        {/* Right / Main Messenger Chat Panel */}
+        <div
+          className={`${
+            showMobileChat ? 'block' : 'hidden md:block'
+          } flex-1 min-w-0 h-full`}
+        >
+          <ChatWindow
+            selfPeerId={selfPeerId}
+            selfName={prefs.userName}
+            selfAvatarEmoji={prefs.avatarEmoji}
+            roomId={activeRoomId}
+            roomName={activeRoomName}
+            messages={messages}
+            peers={peers}
+            callPeers={callPeers}
+            isSelfInCall={inCall}
+            typingUsers={typingUsers}
+            qualityMode={prefs.qualityMode}
+            onBackMobile={() => setShowMobileChat(false)}
+            onOpenProfile={() => setModalMode('profile')}
+            onSendMessage={(msgText) =>
+              sendWS('chat:send', {
+                id: crypto.randomUUID(),
+                kind: 'text',
+                text: msgText,
+              })
+            }
+            onSendHeart={() =>
+              sendWS('chat:send', {
+                id: crypto.randomUUID(),
+                kind: 'heart',
+                text: '❤️',
+              })
+            }
+            onSendVoice={(audioDataUrl, durationSec) =>
+              sendWS('chat:send', {
+                id: crypto.randomUUID(),
+                kind: 'voice',
+                audioDataUrl,
+                durationSec,
+              })
+            }
+            onReactMessage={(messageId, emoji) =>
+              sendWS('chat:react', {messageId, emoji})
+            }
+            onTypingChange={(isTyping) => sendWS('chat:typing', {isTyping})}
+            onStartCall={(type) => void startOrJoinCall(type, false)}
+            onJoinActiveCall={(type) => void startOrJoinCall(type, true)}
+            onCycleQualityMode={() => void handleCycleQualityMode()}
+            onCopyInvite={handleCopyInvite}
+          />
+        </div>
+      </div>
 
-      {/* Profile, Wallets & Offline Backup Modal */}
-      <WalletBackupModal
-        isOpen={backupModalOpen}
-        state={state}
-        onClose={() => setBackupModalOpen(false)}
-        onUpdateSettings={handleUpdateSettings}
-        onAddWallet={handleAddWallet}
-        onRestoreState={(nextState) => {
-          setState(nextState);
-          persistStateSync(nextState);
+      {/* Group Audio/Video Call & Ringing Overlay */}
+      <GroupCallOverlay
+        selfPeerId={selfPeerId}
+        selfName={prefs.userName}
+        selfAvatarEmoji={prefs.avatarEmoji}
+        roomId={activeRoomId}
+        roomName={activeRoomName}
+        inCall={inCall}
+        callType={callType}
+        muted={muted}
+        videoOff={videoOff}
+        qualityMode={prefs.qualityMode}
+        localStream={localStream}
+        remoteStreams={remoteStreams}
+        callPeers={callPeers}
+        incomingRing={incomingRing}
+        onAcceptRing={() => {
+          if (incomingRing) {
+            void startOrJoinCall(incomingRing.callType, true);
+          }
         }}
-        onClearSampleData={handleClearSampleData}
+        onDeclineRing={() => setIncomingRing(null)}
+        onToggleMute={handleToggleMute}
+        onToggleVideo={() => void handleToggleVideo()}
+        onCycleQuality={() => void handleCycleQualityMode()}
+        onEndCall={handleEndCall}
+        onCopyInvite={handleCopyInvite}
       />
+
+      {/* Profile / New Room Modal */}
+      <ProfileRoomModal
+        mode={modalMode}
+        currentName={prefs.userName}
+        currentEmoji={prefs.avatarEmoji}
+        onClose={() => setModalMode(null)}
+        onSaveProfile={handleSaveProfile}
+        onCreateRoom={handleCreateRoom}
+      />
+
+      {/* Welcome 2-Person Name Entry Modal */}
+      <WelcomeEntryModal
+        isOpen={needsWelcome}
+        onEnter={(name, emoji) => handleSaveProfile(name, emoji)}
+      />
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold shadow-lg pointer-events-none">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

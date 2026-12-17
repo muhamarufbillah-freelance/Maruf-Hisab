@@ -13,20 +13,20 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'icon.svg',
           'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'assets/aistudio/WhatsApp_Image_2026-12-13_at_8.55.17_PM__1__c360ad8c.jpeg',
         ],
         manifest: {
           id: '/',
-          name: 'Maruf Hisab Khata',
-          short_name: 'Hisab Khata',
-          description: 'অফলাইন আয়, ব্যয়, মোট খরচ, ঋণ এবং ঋণ পরিশোধ হিসাব খাতা।',
-          theme_color: '#0B5D4E',
-          background_color: '#F4F7F6',
+          name: 'মারুফ-রুক্সির গল্প',
+          short_name: 'মারুফ-রুক্সি',
+          description: 'লো-ডাটা কোয়ালিটিতে ফ্রি চ্যাটিং, ভয়েস ও গ্রুপ ভিডিও কলিং অ্যাপ।',
+          theme_color: '#0084FF',
+          background_color: '#FFFFFF',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -52,7 +52,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,jpeg,jpg,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api/, /^\/ws/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -89,9 +90,6 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

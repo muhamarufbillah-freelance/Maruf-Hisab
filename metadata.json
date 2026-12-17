@@ -1,6 +1,6 @@
 {
-  "name": "Maruf Hisab Khata",
-  "description": "Offline-first personal income, expense, and loan ledger (মারুফ হিসাব খাতা).",
-  "requestFramePermissions": [],
+  "name": "মারুফ-রুক্সির গল্প",
+  "description": "মারুফ-রুক্সির গল্প — লো-ডাটা মেসেঞ্জার চ্যাটিং, ভয়েস-ভিডিও ও ইনভাইট গ্রুপ কলিং অ্যাপ।",
+  "requestFramePermissions": ["microphone", "camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

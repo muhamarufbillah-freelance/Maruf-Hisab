@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="msgBg" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0084FF" />
+      <stop offset="52%" stop-color="#A033FF" />
+      <stop offset="100%" stop-color="#FF3B7F" />
+    </linearGradient>
+    <linearGradient id="heartFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF2A6D" />
+      <stop offset="100%" stop-color="#FF6B9D" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="124" fill="url(#msgBg)" />
+  <!-- Messenger Chat Bubble -->
+  <path
+    d="M256 96C156.59 96 76 170.35 76 262.08c0 52.18 26.07 98.71 66.85 129.15V452l60.75-33.36c16.58 4.6 34.18 7.12 52.4 7.12 99.41 0 180-74.35 180-166.08C436 167.95 355.41 96 256 96z"
+    fill="#FFFFFF"
+  />
+  <!-- Love Heart Emblem inside Bubble -->
+  <path
+    d="M256 342.5c-4.3 0-8.4-1.65-11.55-4.7-42.6-41.25-77.45-70.1-77.45-106.8 0-28.45 22.15-50.5 50.1-50.5 16.55 0 31.65 8.1 38.9 20.65 7.25-12.55 22.35-20.65 38.9-20.65 27.95 0 50.1 22.05 50.1 50.5 0 36.7-34.85 65.55-77.45 106.8-3.15 3.05-7.25 4.7-11.55 4.7z"
+    fill="url(#heartFill)"
+  />
+</svg>
