@@ -1,6 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -13,20 +12,20 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
           'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'assets/aistudio/WhatsApp_Image_2026-12-13_at_8.55.17_PM__1__c360ad8c.jpeg',
         ],
         manifest: {
           id: '/',
-          name: 'মারুফ-রুক্সির গল্প',
-          short_name: 'মারুফ-রুক্সি',
-          description: 'লো-ডাটা কোয়ালিটিতে ফ্রি চ্যাটিং, ভয়েস ও গ্রুপ ভিডিও কলিং অ্যাপ।',
-          theme_color: '#0084FF',
-          background_color: '#FFFFFF',
+          name: 'Maruf Hisab Khata',
+          short_name: 'Hisab Khata',
+          description: 'মারুফ হিসাব খাতা — ব্যক্তিগত আয়-ব্যয়, ঋণ ও পাওনার অফলাইন স্মার্ট হিসাব খাতা।',
+          theme_color: '#0B5D4E',
+          background_color: '#F6F8F7',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -52,8 +51,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api/, /^\/ws/],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpeg,jpg,webp,woff,woff2}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -86,25 +84,9 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
     ],
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],

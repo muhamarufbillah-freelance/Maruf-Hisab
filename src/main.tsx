@@ -1,54 +1,49 @@
-import {Component, ErrorInfo, ReactNode} from 'react';
+import React, {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
-import App from './App.tsx';
+import App from './App';
 import './index.css';
 
-try {
-  if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  try {
     registerSW({
       immediate: true,
       onRegisterError() {
-        // Ignore service worker registration errors in restricted preview iframes
+        // Ignore service worker registration errors in restricted iframes
       },
     });
+  } catch {
+    // Ignore unsupported environments
   }
-} catch {
-  // Ignore SW init errors
 }
 
 interface ErrorBoundaryState {
   hasError: boolean;
 }
 
-class AppErrorBoundary extends Component<{children: ReactNode}, ErrorBoundaryState> {
+class AppErrorBoundary extends React.Component<
+  {children: React.ReactNode},
+  ErrorBoundaryState
+> {
   state: ErrorBoundaryState = {hasError: false};
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return {hasError: true};
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // Keep UI resilient without crashing
-  }
-
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#F4F7F6] p-6 text-center">
-          <div className="max-w-sm rounded-3xl bg-white p-6 border border-slate-200 shadow-sm">
-            <h1 className="text-lg font-bold text-slate-900">Maruf Hisab Khata</h1>
-            <p className="mt-2 text-sm text-slate-600">
-              অ্যাপটি রিলোড করতে নিচের বাটনে চাপ দিন—আপনার সব ডাটা নিরাপদে সেভ আছে।
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-4 w-full min-h-[44px] rounded-xl bg-[#0B5D4E] text-white text-sm font-semibold cursor-pointer"
-            >
-              পুনরায় চালু করুন
-            </button>
-          </div>
+        <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8F7] p-6 text-center text-slate-800">
+          <h2 className="text-lg font-bold">হিসাব খাতা লোড করতে সমস্যা হয়েছে</h2>
+          <p className="mt-1 text-sm text-slate-500">অনুগ্রহ করে পেজটি রিলোড করুন।</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-4 rounded-xl bg-[#0B5D4E] px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            রিলোড করুন
+          </button>
         </div>
       );
     }
@@ -57,7 +52,9 @@ class AppErrorBoundary extends Component<{children: ReactNode}, ErrorBoundarySta
 }
 
 createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
+  <StrictMode>
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  </StrictMode>
 );
