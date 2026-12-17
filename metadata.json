@@ -1,0 +1,6 @@
+{
+  "name": "Maruf Hisab Khata",
+  "description": "Offline-first personal income, expense, and loan ledger (মারুফ হিসাব খাতা).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
